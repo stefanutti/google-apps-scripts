@@ -1,0 +1,216 @@
+/**
+ * Aggiunge automaticamente un partecipante agli eventi.
+ * - se l'organizzatore è del dominio target usa la Calendar API (patch sul calendario dell'organizzatore)
+ * - altrimenti usa addGuest locale (l'ospite potrebbe non comparire nella guest list master)
+ */
+
+const GUEST_EMAIL = "guest@cange.me";
+const FILTER_DOMAIN_NAME  = "@domain.com";
+
+// ========================= entrypoints =========================
+
+function onCalendarUpdate() {
+  console.log("🕒 === controllo smart calendario ===", new Date().toISOString());
+
+  try {
+    const calendar = CalendarApp.getDefaultCalendar();
+    const now = new Date();
+
+    const startOfToday = new Date(now);
+    startOfToday.setHours(0, 0, 0, 0);
+
+    const endOfTomorrow = new Date(now);
+    endOfTomorrow.setDate(now.getDate() + 1);
+    endOfTomorrow.setHours(23, 59, 59, 999);
+
+    const events = calendar.getEvents(startOfToday, endOfTomorrow);
+    console.log(`🔍 controllo ${events.length} eventi (oggi + domani)`);
+
+    if (events.length === 0) {
+      console.log("✅ nessun evento da controllare");
+      return;
+    }
+
+    let processedCount = 0;
+    let addedCount = 0;
+    let skippedCount = 0;
+
+    events.forEach((event, index) => {
+      try {
+        const result = processEvent(event, index + 1);
+        switch (result.action) {
+          case "added":
+            addedCount++;
+            processedCount++;
+            break;
+          case "skipped":
+            skippedCount++;
+            break;
+          case "processed":
+            processedCount++;
+            break;
+        }
+      } catch (eventError) {
+        console.error(`💥 errore processando evento ${index + 1}:`, eventError.toString());
+      }
+    });
+
+    console.log("\n📊 === riepilogo ===");
+    console.log("📅 eventi controllati:", events.length);
+    console.log("⚙️  eventi processati:", processedCount);
+    console.log("⏭️  eventi saltati:", skippedCount);
+    console.log("🙋 ospiti aggiunti:", addedCount);
+
+  } catch (error) {
+    console.error("💥 errore generale:", error.toString());
+  }
+}
+
+function setupCalendarTrigger() {
+  const existingTriggers = ScriptApp.getProjectTriggers();
+  existingTriggers.forEach(t => {
+    if (t.getHandlerFunction() === "onCalendarUpdate") ScriptApp.deleteTrigger(t);
+  });
+
+  ScriptApp.newTrigger("onCalendarUpdate").timeBased().everyMinutes(1).create();
+
+  console.log("✅ trigger temporale configurato (ogni minuto)");
+  console.log("🧪 eseguo subito un test...");
+  onCalendarUpdate();
+}
+
+function removeAllTriggers() {
+  const triggers = ScriptApp.getProjectTriggers();
+  let count = 0;
+  triggers.forEach(t => {
+    if (t.getHandlerFunction() === "onCalendarUpdate") {
+      ScriptApp.deleteTrigger(t);
+      count++;
+    }
+  });
+  console.log(`🗑️ rimossi ${count} trigger per onCalendarUpdate`);
+}
+
+function testTodayAndTomorrow() {
+  console.log("🧪 test - controllo eventi oggi e domani");
+
+  const calendar = CalendarApp.getDefaultCalendar();
+  const now = new Date();
+
+  const startOfToday = new Date(now);
+  startOfToday.setHours(0, 0, 0, 0);
+
+  const endOfTomorrow = new Date(now);
+  endOfTomorrow.setDate(now.getDate() + 1);
+  endOfTomorrow.setHours(23, 59, 59, 999);
+
+  console.log("📅 periodo controllo:");
+  console.log("➡️ da:", startOfToday.toISOString());
+  console.log("➡️ a :", endOfTomorrow.toISOString());
+
+  const events = calendar.getEvents(startOfToday, endOfTomorrow);
+  console.log(`🔍 trovati ${events.length} eventi nel periodo`);
+
+  events.forEach((event, index) => processEvent(event, index + 1));
+}
+
+function showTriggerStatus() {
+  const triggers = ScriptApp.getProjectTriggers();
+  const calendarTriggers = triggers.filter(t => t.getHandlerFunction() === "onCalendarUpdate");
+
+  console.log("⚡ === stato trigger ===");
+  console.log("🔢 trigger attivi per onCalendarUpdate:", calendarTriggers.length);
+  calendarTriggers.forEach((t, i) => {
+    console.log(`⚙️ trigger ${i + 1}: time-based, funzione ${t.getHandlerFunction()}`);
+  });
+}
+
+// ========================= core =========================
+
+function processEvent(event, eventNumber) {
+  const eventTitle = event.getTitle();
+  const eventStart = event.getStartTime();
+  const eventEnd = event.getEndTime();
+  const now = new Date();
+
+  console.log(`\n📌 --- evento ${eventNumber}: "${eventTitle}" ---`);
+  console.log("🟢 inizio:", eventStart.toISOString());
+  console.log("🔴 fine  :", eventEnd.toISOString());
+
+  const oneHourAgo = new Date(now.getTime() - 60 * 60 * 1000);
+  if (eventEnd < oneHourAgo) {
+    console.log("⏭️ saltato: evento concluso da più di 1 ora");
+    return { action: "skipped", reason: "concluded" };
+  }
+
+  const guests = event.getGuestList().map(g => (g.getEmail() || "").toLowerCase());
+  console.log("👥 invitati:", guests.length > 0 ? guests.length + " persone" : "nessuno");
+
+  const domainGuests = guests.filter(e => e.endsWith(FILTER_DOMAIN_NAME));
+
+  const creator = (event.getCreators()[0] || "").toLowerCase();
+  const isDomainCreator = creator.endsWith(FILTER_DOMAIN_NAME);
+
+  console.log("👤 creatore evento:", creator || "non disponibile");
+  if (domainGuests.length === 0 && !isDomainCreator) {
+    console.log(`⏭️ saltato: né invitati né creatore sono ${FILTER_DOMAIN_NAME}`);
+    return { action: "skipped", reason: "no_domain_connection" };
+  }
+  if (domainGuests.length > 0) console.log(`✅ invitati ${FILTER_DOMAIN_NAME} trovati:`, domainGuests.length);
+  if (isDomainCreator) console.log(`✅ creatore ${FILTER_DOMAIN_NAME}:`, creator);
+
+  const guestAlreadyPresent = guests.includes(GUEST_EMAIL.toLowerCase());
+  if (guestAlreadyPresent) {
+    console.log("ℹ️ ospite già presente");
+    return { action: "skipped", reason: "guest_already_present" };
+  }
+
+  const rawId = event.getId();
+  const normalizedEventId = normalizeEventId(rawId);
+
+  if (isDomainCreator) {
+    try {
+      addAttendeeOnOrganizerCalendar(creator, normalizedEventId, GUEST_EMAIL);
+      console.log("🎉 ospite aggiunto tramite calendar api (evento master):", GUEST_EMAIL);
+      return { action: "added", guestEmail: GUEST_EMAIL, mode: "api" };
+    } catch (apiErr) {
+      console.error("💥 errore calendar api:", apiErr.toString());
+      try {
+        event.addGuest(GUEST_EMAIL);
+        console.log("🙋 ospite aggiunto in copia locale (fallback):", GUEST_EMAIL);
+        return { action: "added", guestEmail: GUEST_EMAIL, mode: "fallback_local" };
+      } catch (fallbackErr) {
+        console.error("💥 errore nel fallback addGuest:", fallbackErr.toString());
+        return { action: "error", error: fallbackErr.toString() };
+      }
+    }
+  }
+
+  try {
+    event.addGuest(GUEST_EMAIL);
+    console.log("🙋 ospite aggiunto localmente:", GUEST_EMAIL);
+    console.log(`ℹ️ nota: l'evento non è di un organizzatore ${FILTER_DOMAIN_NAME}; potrebbe non comparire nella guest list master`);
+    return { action: "added", guestEmail: GUEST_EMAIL, mode: "local_only" };
+  } catch (addError) {
+    console.error("💥 errore aggiungendo ospite localmente:", addError.toString());
+    return { action: "error", error: addError.toString() };
+  }
+}
+
+// ========================= helpers (calendar api) =========================
+
+function addAttendeeOnOrganizerCalendar(calendarId, eventId, email) {
+  const ev = Calendar.Events.get(calendarId, eventId);
+  ev.attendees = ev.attendees || [];
+
+  if (!ev.attendees.some(a => (a.email || "").toLowerCase() === email.toLowerCase())) {
+    ev.attendees.push({ email: email });
+    Calendar.Events.patch(ev, calendarId, eventId, { sendUpdates: "all" });
+  }
+}
+
+function normalizeEventId(rawId) {
+  if (!rawId) return rawId;
+  const at = rawId.indexOf("@");
+  return at > -1 ? rawId.substring(0, at) : rawId;
+}
